@@ -1,0 +1,531 @@
+---
+title: "Pat_Health_4.0"
+author: "Renata Martins"
+date: "2025-10-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(arrow)
+library(dbplyr, warn.conflicts = FALSE)
+library(duckdb)
+library(utils)
+library(stringr)
+library(haven)
+library(readxl)
+library(openxlsx)
+library(ggplot2)
+library(countrycode)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(scales)
+library(influential)
+library(igraph)
+```
+
+
+```{r}
+Pat_4.0 <- read_parquet("C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Pat_4.0_NOVO.parquet") %>%
+  as.data.frame()
+
+n_distinct(Pat_4.0$appln_id)
+# 708.896 patentes
+
+n_distinct(Pat_4.0$docdb_family_id)
+# 507.263 famílias
+
+tls230_docdb_2 <- read_parquet("C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/tls230_docdb_2.parquet") %>%
+  as.data.frame()
+
+Pat_4.0_techfield <- Pat_4.0 %>%
+  inner_join(tls230_docdb_2, by = "docdb_family_id")
+
+n_distinct(Pat_4.0_techfield$docdb_family_id) #só conferindo
+# 507.092
+
+n_distinct(Pat_4.0_techfield$appln_id)
+# 708.717
+
+```
+
+
+```{r}
+# ISOLANDO A SAÚDE
+
+Health_4.0 <- Pat_4.0_techfield %>%
+  filter(techn_field_nr %in% c(16, 13, 11))
+# 59.810 obs
+
+n_distinct(Health_4.0$docdb_family_id)
+# 35.406
+
+n_distinct(Health_4.0$appln_id)
+# 57.848
+
+write_parquet(Health_4.0, "C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Health_4.0_NOVO.parquet")
+write_csv(Health_4.0, "C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Health_4.0_NOVO.csv")
+
+
+
+Health_4.0_13 <- Pat_4.0_techfield %>%
+  filter(techn_field_nr %in% c(13))
+# 53.996
+
+n_distinct(Health_4.0_13$docdb_family_id)
+# 33.072
+
+n_distinct(Health_4.0_13$appln_id)
+# 53.996
+
+Health_4.0_11 <- Pat_4.0_techfield %>%
+  filter(techn_field_nr %in% c(11))
+# 4.949
+
+n_distinct(Health_4.0_11$docdb_family_id)
+# 2.755
+
+n_distinct(Health_4.0_11$appln_id)
+# 4.949
+
+Health_4.0_16 <- Pat_4.0_techfield %>%
+  filter( techn_field_nr %in% c(16))
+# 865
+
+n_distinct(Health_4.0_16$docdb_family_id)
+# 328
+
+n_distinct(Health_4.0_16$appln_id)
+# 865
+
+
+```
+
+
+
+# Descriptive analysis at docdb level
+```{r}
+Health_Docdb_temp <- Health_4.0 %>%
+  group_by(docdb_family_id) %>%
+  summarise(
+    docdb_family_size = first(docdb_family_size),
+    nb_applicants = first(nb_applicants),
+    nb_citing_docdb_fam = first(nb_citing_docdb_fam),
+    family_earliest_filing_year = min(earliest_filing_year, na.rm = TRUE),
+
+    # lista de escritórios
+    appln_auth_all = list(unique(appln_auth)),
+
+    # tibble com pesos por escritório
+    appln_auth_weight = list(
+      tibble(appln_auth = appln_auth) %>%
+        count(appln_auth, name = "n") %>%
+        mutate(weight = n / sum(n))
+    ),
+
+    # lista de granted Y/N
+    granted_all = list(unique(granted)),
+
+    # tibble com pesos por granted
+    granted_weight = list(
+      tibble(granted = granted) %>%
+        count(granted, name = "n") %>%
+        mutate(weight = n / sum(n))
+    )
+  ) %>%
+  ungroup()
+
+# 2. Expandir uma linha por escritório (appln_auth)
+Docdb_auth_expanded <- Health_Docdb_temp %>%
+  unnest(appln_auth_weight) %>%   # cria 1 linha por appln_auth
+  rename(
+    appln_auth_single = appln_auth,
+    appln_auth_single_weight = weight
+  )
+
+# 3. Expandir uma linha por categoria de granted
+Docdb_granted_expanded <- Health_Docdb_temp %>%
+  unnest(granted_weight) %>%      # cria 1 linha por granted
+  rename(
+    granted_single = granted,
+    granted_single_weight = weight
+  )
+
+
+```
+
+## Offices
+```{r}
+docdb_offices <- Docdb_auth_expanded %>%
+  select(docdb_family_id,
+         appln_auth_single,
+         appln_auth_single_weight,
+         docdb_family_size)
+
+options(scipen = 999)
+
+table_office_weights <- docdb_offices %>%
+  group_by(appln_auth_single) %>%
+  summarise(total_weight = sum(appln_auth_single_weight, na.rm = TRUE)) %>%
+  arrange(desc(total_weight))
+
+
+#docdb_family > 2 (removing china effect)
+
+docdb_offices$docdb_family_size <- as.numeric(docdb_offices$docdb_family_size)
+
+docdb_offices_2 <- docdb_offices %>%
+  filter(docdb_family_size > 2)
+
+
+options(scipen = 999)
+
+table_office_weights_2 <- docdb_offices_2 %>%
+  group_by(appln_auth_single) %>%
+  summarise(total_weight = sum(appln_auth_single_weight, na.rm = TRUE)) %>%
+  arrange(desc(total_weight))
+```
+
+## Anual distribution
+```{r}
+freq_ano <- as.data.frame(table(Health_Docdb_temp$family_earliest_filing_year))
+```
+
+## Family size
+```{r}
+freq_size <- as.data.frame(table(Health_Docdb_temp$docdb_family_size))
+```
+
+## Granted?
+```{r}
+docdb_granted <- Docdb_granted_expanded %>%
+  select(granted_single,
+         granted_single_weight)
+
+options(scipen = 999)
+
+freq_granted <- docdb_granted %>%
+  group_by(granted_single) %>%
+  summarise(total_weight = sum(granted_single_weight, na.rm = TRUE)) %>%
+  arrange(desc(total_weight))
+```
+
+## Citation number
+```{r}
+freq_cit <- as.data.frame(table(Health_Docdb_temp$nb_citing_docdb_fam))
+```
+
+## CPCs
+```{r}
+Pat_4.0_CPC <- read_parquet("C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Pat_4.0_CPC_NOVO.parquet") %>%
+  as.data.frame()
+
+Health_docdb <- Health_4.0 %>%
+  distinct(docdb_family_id)
+
+n_distinct(Health_docdb$docdb_family_id)
+
+Health_docdb_CPC <- Pat_4.0_CPC %>%
+  inner_join(Health_docdb, by = "docdb_family_id")
+
+n_distinct(Health_docdb_CPC$docdb_family_id)
+# 35.406
+
+freq_abs_CPC <- as.data.frame(table(Health_docdb_CPC$cpc_class_symbol))
+
+CPC_fractional <- Health_docdb_CPC %>%
+  group_by(docdb_family_id) %>%
+  mutate(
+    n_cpcs_family = n(),             
+    weight = 1 / n_cpcs_family       
+  )
+
+
+freq_weight_CPC <- CPC_fractional %>%
+  group_by(cpc_class_symbol) %>%
+  summarise(freq_fractional = sum(weight)) %>%
+  arrange(desc(freq_fractional))
+
+
+
+#Fazendo o mesmo no nível do main group
+Health_docdb_CPC_main_group <- Health_docdb_CPC %>%
+  mutate(CPC = str_extract(cpc_class_symbol, "^[^/]+")) %>%
+  select(docdb_family_id, CPC)
+
+freq_abs_CPC_main_group <- as.data.frame(table(Health_docdb_CPC_main_group$CPC))
+
+CPC_fractional_main_group <- Health_docdb_CPC_main_group %>%
+  group_by(docdb_family_id) %>%
+  mutate(
+    n_cpcs_family = n(),             
+    weight = 1 / n_cpcs_family       
+  )
+
+
+freq_weight_CPC_main_group <- CPC_fractional_main_group %>%
+  group_by(CPC) %>%
+  summarise(freq_fractional = sum(weight)) %>%
+  arrange(desc(freq_fractional))
+
+```
+
+## Save
+```{r}
+wb <- createWorkbook()
+
+addWorksheet(wb, "auth")
+writeData(wb, "auth", table_office_weights)
+
+addWorksheet(wb, "auth2")
+writeData(wb, "auth2", table_office_weights_2)
+
+addWorksheet(wb, "ano")
+writeData(wb, "ano", freq_ano)
+
+addWorksheet(wb, "fam_size")
+writeData(wb, "fam_size", freq_size)
+
+addWorksheet(wb, "granted")
+writeData(wb, "granted", freq_granted)
+
+addWorksheet(wb, "cit")
+writeData(wb, "cit", freq_cit)
+
+addWorksheet(wb, "CPC_abs")
+writeData(wb, "CPC_abs", freq_abs_CPC)
+
+addWorksheet(wb, "CPC_weigth")
+writeData(wb, "CPC_weigth", freq_weight_CPC)
+
+addWorksheet(wb, "CPC_abs_MG")
+writeData(wb, "CPC_abs_MG", freq_abs_CPC_main_group)
+
+addWorksheet(wb, "CPC_weigth_MG")
+writeData(wb, "CPC_weigth_MG", freq_weight_CPC_main_group)
+
+saveWorkbook(wb, file = "C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Health_Docdb_4.0_analise_desc_NOVO.xlsx", overwrite = TRUE)
+
+```
+
+
+
+```{r}
+Health_4.0_docdb <- Health_docdb_CPC %>%
+  group_by(docdb_family_id) %>%
+  summarise(
+    # Mantém o número total de citações da família
+    nb_citing_docdb_fam = first(nb_citing_docdb_fam), 
+    
+    # Cria flag se a família tem pelo menos 1 PCT
+    is_pct_family = any(appln_kind == "W ")) 
+    
+
+n_pct_families <- Health_4.0_docdb %>%
+  filter(is_pct_family) %>%
+  nrow()  
+    
+    
+Health_4.0_docdb_pct_cit <- Health_4.0_docdb %>%
+  filter(is_pct_family == TRUE,
+         nb_citing_docdb_fam > 1) 
+
+n_distinct(Health_4.0_docdb_pct_cit$docdb_family_id)
+# 5.033
+
+Health_4.0_docdb_CPC <- Health_4.0_docdb_pct_cit %>%
+  select(docdb_family_id) %>% 
+  inner_join(
+      Health_docdb_CPC %>% select(docdb_family_id, cpc_class_symbol),
+    by = "docdb_family_id"
+  )
+n_distinct(Health_4.0_docdb_CPC$docdb_family_id)
+# 5.033
+```
+
+```{r}
+
+Health_4.0_docdb_CPC_2 <- Health_4.0_docdb_CPC %>%
+  distinct(docdb_family_id, cpc_class_symbol)
+
+n_distinct(Health_4.0_docdb_CPC_2$docdb_family_id)
+# 5.033
+
+write_parquet(Health_4.0_docdb_CPC_2, "C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Health_4.0_docdb_CPC_2.parquet")
+
+Health_4.0_docdb_CPC_2 <- read_parquet("C:/Users/cveneo/Desktop/Pat_4.0/PATSTAT2024/data/Health_4.0_docdb_CPC_2.parquet") %>%
+  as.data.frame()
+
+
+# CPC: main group
+Health_docdb_main_group <- Health_4.0_docdb_CPC_2 %>%
+  mutate(CPC = str_extract(cpc_class_symbol, "^[^/]+")) %>%
+  select(docdb_family_id, CPC)
+
+
+# Preparando os dados
+edges <- Health_docdb_main_group %>%
+  distinct(docdb_family_id, CPC) %>%   
+  group_by(docdb_family_id) %>%
+  summarise(CPCs = list(CPC), .groups = "drop") %>%
+  mutate(pairs = purrr::map(CPCs, ~ {
+    if(length(.x) > 1) {
+      t(combn(.x, 2)) %>% as.data.frame()
+    } else {
+      NULL
+    }
+  })) %>%
+  select(-CPCs) %>%
+  unnest(pairs)
+
+# Renomear colunas
+colnames(edges) <- c("docdb_id", "from", "to")
+
+
+edges_weighted <- edges %>%
+  group_by(from, to) %>%
+  summarise(weight = n(), .groups = "drop")
+
+
+```
+
+```{r}
+# A rede vai conter todas as informações?
+#distribuição dos pesos
+summary(edges_weighted$weight)
+hist(edges_weighted$weight, breaks = 50)
+
+#Escolher por quartil?
+
+quantile(edges_weighted$weight, probs = c(0.5, 0.75, 0.9))
+
+
+#Acredito que não precisamos filtrar
+
+# Criar grafo
+g <- graph_from_data_frame(d = edges_weighted, directed = FALSE)
+
+
+
+
+
+
+V(g)$degree <- degree(g, mode = "all")
+V(g)$betweenness <- betweenness(g, directed = FALSE, normalized = TRUE)
+V(g)$eigenvector <- eigen_centrality(g)$vector
+V(g)$strength <- strength(g, mode = "all", weights = E(g)$weight)
+
+# Comunidades (Louvain)
+cl <- cluster_louvain(g)
+V(g)$community <- membership(cl)
+
+
+
+# 6. Exportar para Gephi (.graphml)
+write_graph(g, "Health_CPC_network_NOVO.graphml", format = "graphml")
+
+
+
+options(scipen = 999)
+
+node_metrics <- data.frame(
+  CPC = V(g)$name,
+  Degree = V(g)$degree,
+  Betweenness = V(g)$betweenness,
+  Eigenvector = V(g)$eigenvector,
+  Strength = V(g)$strength,
+  Community = V(g)$community
+)
+
+
+metrics_cluster_ <- node_metrics %>%
+  group_by(Community) %>%
+  summarise(
+    N_nodes = n(),
+    Avg_degree = mean(Degree),
+    Avg_betweenness = mean(Betweenness),
+    Avg_eigenvector = mean(Eigenvector),
+    Avg_strength = mean(Strength)
+  )
+
+
+central_nodes_ <- node_metrics %>%
+  group_by(Community) %>%
+  slice_max(Degree, n = 10) 
+
+write.xlsx(node_metrics, file = "C:/Users/cveneo/Desktop/Pat_4.0/Redes/Nodes_metrics_NOVO.xlsx")
+write.xlsx(metrics_cluster_, file = "C:/Users/cveneo/Desktop/Pat_4.0/Redes/Metrics_cluster_NOVO.xlsx")
+write.xlsx(central_nodes_, file = "C:/Users/cveneo/Desktop/Pat_4.0/Redes/Central_nodes_NOVO.xlsx")
+
+node_metrics <- read_excel("C:/Users/cveneo/Desktop/Pat_4.0/Redes/Nodes_metrics_NOVO.xlsx")
+
+g_filtrado <- subgraph.edges(g, E(g)[weight > 10], delete.vertices = TRUE)
+
+g_giant <- igraph::largest_component(g_filtrado)
+
+write_graph(g_giant, "Apenas_para_visualizar_NOVO.graphml", format = "graphml")
+
+
+```
+
+
+```{r}
+#Eu honestamente acho que fica pior. O número de clusters não diminui, o que diminui é o número de nós por cluster, o que torna mais difícil definir os clusters super pequenos
+V(g2)$degree <- degree(g2, mode = "all")
+V(g2)$betweenness <- betweenness(g2, directed = FALSE, normalized = TRUE)
+V(g2)$eigenvector <- eigen_centrality(g2)$vector
+V(g2)$strength <- strength(g2, mode = "all", weights = E(g2)$weight)
+
+# Comunidades (Louvain)
+cl2 <- cluster_louvain(g2)
+V(g2)$community <- membership(cl2)
+
+
+
+options(scipen = 999)
+
+node_metrics2 <- data.frame(
+  CPC = V(g2)$name,
+  Degree = V(g2)$degree,
+  Betweenness = V(g2)$betweenness,
+  Eigenvector = V(g2)$eigenvector,
+  Strength = V(g2)$strength,
+  Community = V(g2)$community
+)
+
+
+metrics_cluster_2 <- node_metrics2 %>%
+  group_by(Community) %>%
+  summarise(
+    N_nodes = n(),
+    Avg_degree = mean(Degree),
+    Avg_betweenness = mean(Betweenness),
+    Avg_eigenvector = mean(Eigenvector),
+    Avg_strength = mean(Strength)
+  )
+
+
+central_nodes_2 <- node_metrics2 %>%
+  group_by(Community) %>%
+  slice_max(Degree, n = 10) 
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
